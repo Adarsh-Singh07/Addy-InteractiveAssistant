@@ -97,6 +97,20 @@ class Settings(BaseSettings):
     mail_smtp_host: str = "smtp.larksuite.com"
     mail_smtp_port: int = 465
     mail_display_name: str = "Adarsh Singh"
+    # Auto-reply guardrails — Addy will NOT auto-reply to:
+    #  (a) mail from these of Adarsh's own addresses
+    mail_own_addresses: list[str] = [
+        "adarsh@adarshsingh.in",
+        "contact@adarshsingh.in",
+    ]
+    #  (b) these known no-reply / transactional senders
+    mail_non_reply_senders: list[str] = [
+        "no-reply@cashfree.in",
+        "no-reply@easebuzz.in",
+        "mailer-daemon@larksuite.com",
+        "postmaster@larksuite.com",
+        "donotreply@larksuite.com",
+    ]
 
     # ── Logging ───────────────────────────────────────────────────────────
     log_level: str = "INFO"

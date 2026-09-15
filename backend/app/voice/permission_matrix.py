@@ -39,6 +39,7 @@ _ALLOWED_TOOLS = {
         "read_inbox",
         "read_email",
         "search_email",
+        "auto_reply",
         "send_admin_email",
     ],
 }

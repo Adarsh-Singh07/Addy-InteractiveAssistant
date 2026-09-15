@@ -288,6 +288,76 @@ def _mail_unavailable() -> dict[str, Any]:
     }
 
 
+async def handle_auto_reply(limit: int = 5) -> dict[str, Any]:
+    """
+    Scan the inbox, apply the reply policy, and return which messages Addy
+    SHOULD reply to (excluding own mail, OTP, no-reply, bounces, etc.).
+
+    The LLM agent then drafts a reply for each eligible message and calls
+    send_admin_email. This tool is the guard-rail layer — it never sends mail.
+    """
+    from app.integrations.mail import get_mail_client, get_reply_policy, mail_available
+    if not mail_available():
+        return _mail_unavailable()
+    try:
+        policy = get_reply_policy()
+        client = get_mail_client()
+        envelopes = client.fetch_inbox(limit=limit, unread_only=True)
+        # Pre-read bodies for OTP detection (subject + body combined)
+        bodies: dict[int, str] = {}
+        for e in envelopes:
+            try:
+                r = client.read_message(e.seq_id)
+                bodies[e.seq_id] = (r.get("body", "") + " " + r.get("subject", "")).strip()
+            except Exception:
+                bodies[e.seq_id] = e.preview
+
+        decisions = policy.evaluate_batch(envelopes, bodies)
+
+        results = []
+        for env, dec in zip(envelopes, decisions):
+            entry: dict[str, Any] = {
+                "seq_id": env.seq_id,
+                "from": env.from_addr,
+                "subject": env.subject,
+                "date": env.date.isoformat(),
+                "preview": env.preview[:200],
+                "should_reply": dec.should_reply,
+                "reason": dec.reason,
+                "flags": dec.flags,
+            }
+            if not dec.should_reply:
+                results.append(entry)
+                continue
+
+            # For eligible messages, fetch full context needed to draft a reply
+            try:
+                r = client.read_message(env.seq_id)
+                entry["full_body"] = r.get("body", "")
+                entry["message_id"] = r.get("message_id", "")
+                entry["in_reply_to"] = r.get("in_reply_to", "")
+            except Exception:
+                entry["full_body"] = env.preview
+
+            results.append(entry)
+
+        return {
+            "success": True,
+            "total_unread": len(envelopes),
+            "eligible_for_reply": sum(1 for r in results if r.get("should_reply")),
+            "skipped": sum(1 for r in results if not r.get("should_reply")),
+            "decisions": results,
+            "note": (
+                "For each eligible email, use the 'full_body' and 'in_reply_to' "
+                "fields to draft a reply, then call send_admin_email with the "
+                "appropriate In-Reply-To header."
+            ),
+        }
+    except Exception as exc:
+        log.error("auto_reply failed", error=str(exc))
+        return {"success": False, "error": str(exc)}
+
+
 async def handle_read_inbox(limit: int = 10, unread_only: bool = False) -> dict[str, Any]:
     """Read the most recent inbox emails via IMAP (admin only)."""
     from app.integrations.mail import get_mail_client, mail_available
@@ -375,8 +445,43 @@ async def handle_send_admin_email(
     html_body: str | None = None,
     in_reply_to: str | None = None,
 ) -> dict[str, Any]:
-    """Send an email (or reply) via SMTP. Pure stdlib — no REST API calls."""
-    from app.integrations.mail import get_mail_client, mail_available
+    """
+    Send an email (or reply).
+
+    Routing (unified pipeline):
+      1. Primary  — portfolio REST Lark pipeline (single source of truth for
+         sends; Nova visitor leads + Adarsh admin notices all flow here).
+      2. Fallback — Addy's own SMTP (stdlib) if the portfolio backend is
+         unreachable, so a send never silently fails.
+    """
+    from app.integrations.mail import get_mail_client, get_portfolio_mail, mail_available
+
+    # 1) Primary path: portfolio REST pipeline
+    try:
+        result = await get_portfolio_mail().send(
+            to=to,
+            subject=subject,
+            body=body,
+            cc=cc,
+            html_body=html_body,
+            in_reply_to=in_reply_to,
+        )
+        if result.get("success"):
+            return {
+                "success": True,
+                "message_id": result.get("message_id"),
+                "message": result.get("message", f"Email sent to {to} via portfolio pipeline."),
+                "via": "portfolio_rest",
+            }
+        # If portfolio is reachable but rejects (rate-limit / HTTP error),
+        # fall through to SMTP so the send still lands.
+        log.warning("Portfolio send did not succeed, trying SMTP fallback",
+                    error=result.get("error"), to=to)
+    except Exception as exc:
+        log.warning("Portfolio send raised, trying SMTP fallback",
+                    error=str(exc), to=to)
+
+    # 2) Fallback path: Addy's own SMTP (IMAP/SMTP module)
     if not mail_available():
         return _mail_unavailable()
     try:
@@ -392,11 +497,12 @@ async def handle_send_admin_email(
             return {
                 "success": True,
                 "message_id": receipt.message_id,
-                "message": f"Email sent to {to} successfully.",
+                "message": f"Email sent to {to} via SMTP fallback.",
+                "via": "smtp_fallback",
             }
-        return {"success": False, "error": receipt.error or "Send failed"}
+        return {"success": False, "error": receipt.error or "Send failed", "via": "smtp_fallback"}
     except Exception as exc:
-        log.error("send_admin_email failed", to=to, error=str(exc))
+        log.error("send_admin_email failed (both paths)", to=to, error=str(exc))
         return {"success": False, "error": str(exc)}
 
 
@@ -634,6 +740,24 @@ _ADMIN_DECLARATIONS = _PUBLIC_DECLARATIONS + [
             required=["to", "subject", "body"],
         ),
     ),
+    types.FunctionDeclaration(
+        name="auto_reply",
+        description=(
+            "Scan unread inbox emails and return which ones Addy should "
+            "auto-reply to, applying guard-rail rules (skips own mail, "
+            "OTP/codes, no-reply addresses, bounces). For each eligible "
+            "email, call send_admin_email to draft and send the reply."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "limit": types.Schema(
+                    type="INTEGER",
+                    description="How many unread emails to scan (default 5).",
+                ),
+            },
+        ),
+    ),
 ]
 
 # Handler map
@@ -650,6 +774,7 @@ _HANDLER_MAP: dict[str, ToolHandler] = {
     "read_inbox": handle_read_inbox,
     "read_email": handle_read_email,
     "search_email": handle_search_email,
+    "auto_reply": handle_auto_reply,
     "send_admin_email": handle_send_admin_email,
 }
 
@@ -664,6 +789,7 @@ _ADMIN_ONLY_TOOLS = {
     "read_inbox",
     "read_email",
     "search_email",
+    "auto_reply",
     "send_admin_email",
 }
 
