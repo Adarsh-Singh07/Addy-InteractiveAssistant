@@ -266,13 +266,228 @@ async def handle_hermes_git_update(project: str, confirm: bool = False) -> dict[
     return _run_hermes_cli(f"Git pull updates and resolve conflicts for {project}.")
 
 
-async def handle_read_calendar_availability() -> dict[str, Any]:
-    """Read calendar availability (Admin only)."""
-    # Placeholder — real integration pending
+async def handle_read_calendar_availability(
+    days: int = 14,
+    free_slot_duration_min: int = 30,
+    max_slots: int = 5,
+) -> dict[str, Any]:
+    """
+    Read Adarsh's Google Calendar free slots via Composio (admin only).
+    Also surfaces pending Google Tasks so the LLM can suggest realistic times.
+    """
+    from app.integrations.composio import get_composio_client, composio_available
+
+    if not composio_available():
+        return {
+            "success": False,
+            "error": "composio_not_configured",
+            "message": "Composio CLI not available on this host. Install it or set COMPOSIO_CLI_PATH.",
+        }
+
+    client = get_composio_client()
+
+    # 1. Calendar free slots
+    cal = client.check_meeting_availability(
+        free_slot_duration_min=free_slot_duration_min,
+        max_slots=max_slots,
+    )
+    cal_success = cal.get("success", False)
+    cal_slots = cal.get("free_slots", [])
+    cal_summary = cal.get("summary", "")
+
+    # 2. Pending tasks (context for scheduling)
+    tasks = client.list_tasks(status="open", max_results=20)
+    task_titles: list[str] = []
+    if tasks.get("success"):
+        task_items = (tasks.get("data") or {}).get("tasks") or []
+        for t in task_items[:15]:
+            title = t.get("title") or "(no subject)"
+            due = t.get("due") or ""
+            task_titles.append(f"{title}" + (f" (due {due[:10]})" if due else ""))
+
     return {
-        "success": True,
-        "availability": "Calendar integration is not yet configured. Contact Adarsh directly for scheduling.",
+        "success": cal_success,
+        "timezone": "Asia/Kolkata",
+        "free_slots": cal_slots,
+        "calendar_summary": cal_summary,
+        "pending_tasks": task_titles,
+        "tasks_available": tasks.get("success", False),
+        "error": None if cal_success else cal.get("error"),
+        "note": (
+            "Use these free slots to propose meeting times. "
+            "If no slots match Adarsh's stated preference, say so honestly."
+        ),
     }
+
+
+async def handle_list_tasks(status: str = "open", max_results: int = 20) -> dict[str, Any]:
+    """List Adarsh's Google Tasks (admin only). status: open|completed|all."""
+    from app.integrations.composio import get_composio_client, composio_available
+    if not composio_available():
+        return {"success": False, "error": "composio_not_configured",
+                "message": "Composio CLI not available on this host."}
+    result = get_composio_client().list_tasks(status=status, max_results=max_results)
+    if result.get("success"):
+        data = result.get("data") or {}
+        items = data.get("tasks") or data.get("items") or []
+        return {
+            "success": True,
+            "status": status,
+            "count": len(items),
+            "tasks": [
+                {
+                    "id": t.get("id") or t.get("task_id"),
+                    "title": t.get("title") or t.get("name") or "(no subject)",
+                    "due": t.get("due") or t.get("due_date"),
+                    "notes": (t.get("notes") or "")[:200],
+                    "status": t.get("status", "open" if status == "open" else ""),
+                }
+                for t in items
+            ],
+        }
+    return {"success": False, "error": result.get("error")}
+
+
+async def handle_add_task(
+    title: str,
+    notes: str = "",
+    due: str = "",
+    confirm: bool = False,
+) -> dict[str, Any]:
+    """Add a Google Task (admin only; write action — requires verbal confirmation)."""
+    from app.integrations.composio import get_composio_client, composio_available
+    if not confirm:
+        return {
+            "success": False,
+            "status": "CONFIRMATION_REQUIRED",
+            "message": f"Adding task '{title}' requires verbal confirmation. Ask Adarsh to confirm.",
+        }
+    if not composio_available():
+        return {"success": False, "error": "composio_not_configured"}
+    result = get_composio_client().add_task(title=title, notes=notes or None, due=due or None)
+    if result.get("success"):
+        return {"success": True, "message": f"Task '{title}' added."}
+    return {"success": False, "error": result.get("error")}
+
+
+async def handle_complete_task(task_id: str, confirm: bool = False) -> dict[str, Any]:
+    """Mark a Google Task as completed (admin only; write action)."""
+    from app.integrations.composio import get_composio_client, composio_available
+    if not confirm:
+        return {
+            "success": False,
+            "status": "CONFIRMATION_REQUIRED",
+            "message": "Completing a task requires verbal confirmation. Ask Adarsh to confirm.",
+        }
+    if not composio_available():
+        return {"success": False, "error": "composio_not_configured"}
+    result = get_composio_client().complete_task(task_id)
+    if result.get("success"):
+        return {"success": True, "message": "Task marked as completed."}
+    return {"success": False, "error": result.get("error")}
+
+
+async def handle_read_sheets(
+    spreadsheet_id: str,
+    range_spec: str = "A1:Z100",
+) -> dict[str, Any]:
+    """Read a range from Adarsh's Google Sheets (admin only)."""
+    from app.integrations.composio import get_composio_client, composio_available
+    if not composio_available():
+        return {"success": False, "error": "composio_not_configured"}
+    result = get_composio_client().read_sheets(spreadsheet_id, range_spec)
+    if result.get("success"):
+        return {"success": True, "data": result.get("data")}
+    return {"success": False, "error": result.get("error")}
+
+
+async def handle_search_sheets(query: str, max_results: int = 10) -> dict[str, Any]:
+    """Search Adarsh's Google Sheets by keyword (admin only)."""
+    from app.integrations.composio import get_composio_client, composio_available
+    if not composio_available():
+        return {"success": False, "error": "composio_not_configured"}
+    result = get_composio_client().search_sheets(query, max_results)
+    if result.get("success"):
+        data = result.get("data") or {}
+        # Composio GOOGLESHEETS_SEARCH_SPREADSHEETS returns sheets under data['spreadsheets']
+        sheets = data.get("spreadsheets") or []
+        return {
+            "success": True,
+            "count": len(sheets),
+            "total_found": data.get("total_found"),
+            "results": [
+                {
+                    "id": s.get("id") or s.get("spreadsheetId"),
+                    "title": s.get("title") or s.get("name"),
+                    "modified_time": s.get("modifiedTime"),
+                }
+                for s in sheets[:max_results]
+            ],
+        }
+    return {"success": False, "error": result.get("error")}
+
+
+async def handle_read_doc(document_id: str) -> dict[str, Any]:
+    """Read a Google Doc as plain text (admin only)."""
+    from app.integrations.composio import get_composio_client, composio_available
+    if not composio_available():
+        return {"success": False, "error": "composio_not_configured"}
+    result = get_composio_client().read_doc(document_id)
+    if result.get("success"):
+        return {"success": True, "content": result.get("data")}
+    return {"success": False, "error": result.get("error")}
+
+
+async def handle_search_docs(query: str, max_results: int = 10) -> dict[str, Any]:
+    """Search Adarsh's Google Docs by keyword (admin only)."""
+    from app.integrations.composio import get_composio_client, composio_available
+    if not composio_available():
+        return {"success": False, "error": "composio_not_configured"}
+    result = get_composio_client().search_docs(query, max_results)
+    if result.get("success"):
+        data = result.get("data") or {}
+        # Composio GOOGLEDOCS_SEARCH_DOCUMENTS returns files under data['files']
+        files = data.get("files") or []
+        return {
+            "success": True,
+            "count": len(files),
+            "results": [
+                {
+                    "id": f.get("id"),
+                    "name": f.get("name") or f.get("title"),
+                    "modified_time": f.get("modifiedTime"),
+                    "webview_link": f.get("webViewLink"),
+                }
+                for f in files[:max_results]
+            ],
+        }
+    return {"success": False, "error": result.get("error")}
+
+
+async def handle_read_gmail(max_results: int = 10, query: str = "") -> dict[str, Any]:
+    """Fetch recent or query-matched emails from Adarsh's Gmail inbox (admin only)."""
+    from app.integrations.composio import get_composio_client, composio_available
+    if not composio_available():
+        return {"success": False, "error": "composio_not_configured"}
+    result = get_composio_client().read_gmail(max_results=max_results, query=query or None)
+    if result.get("success"):
+        data = result.get("data") or {}
+        emails = data.get("emails") or data.get("messages") or []
+        return {
+            "success": True,
+            "count": len(emails),
+            "emails": [
+                {
+                    "id": e.get("id") or e.get("messageId"),
+                    "subject": e.get("subject") or e.get("snippet", "")[:80],
+                    "from": (e.get("from") or e.get("sender") or "")[:80],
+                    "date": e.get("date") or e.get("receivedDate"),
+                    "snippet": (e.get("snippet") or "")[:200],
+                }
+                for e in emails[:max_results]
+            ],
+        }
+    return {"success": False, "error": result.get("error")}
 
 
 def _mail_unavailable() -> dict[str, Any]:
@@ -758,9 +973,115 @@ _ADMIN_DECLARATIONS = _PUBLIC_DECLARATIONS + [
             },
         ),
     ),
+    # ── Google Workspace via Composio (admin only) ─────────────────────────
+    types.FunctionDeclaration(
+        name="list_tasks",
+        description="List Adarsh's Google Tasks (open or completed).",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "status": types.Schema(
+                    type="STRING",
+                    description="'open' (default), 'completed', or 'all'.",
+                ),
+                "max_results": types.Schema(type="INTEGER", description="Max tasks to return (default 20)."),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="add_task",
+        description="Add a new Google Task (admin only; requires verbal confirmation).",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "title": types.Schema(type="STRING", description="Task title"),
+                "notes": types.Schema(type="STRING", description="Optional notes"),
+                "due": types.Schema(type="STRING", description="Optional due date (ISO 8601)"),
+                "confirm": types.Schema(
+                    type="BOOLEAN",
+                    description="Set to true ONLY after Adarsh has verbally confirmed adding the task.",
+                ),
+            },
+            required=["title"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="complete_task",
+        description="Mark a Google Task as completed (admin only; requires verbal confirmation).",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "task_id": types.Schema(type="STRING", description="The task ID from list_tasks"),
+                "confirm": types.Schema(
+                    type="BOOLEAN",
+                    description="Set to true ONLY after Adarsh has verbally confirmed.",
+                ),
+            },
+            required=["task_id"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="read_sheets",
+        description="Read a range of cells from a Google Sheet (admin only).",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "spreadsheet_id": types.Schema(type="STRING", description="The spreadsheet ID"),
+                "range_spec": types.Schema(
+                    type="STRING",
+                    description="Cell range, e.g. 'Sheet1!A1:F50' (default 'A1:Z100').",
+                ),
+            },
+            required=["spreadsheet_id"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="search_sheets",
+        description="Search Adarsh's Google Sheets by keyword (admin only).",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "query": types.Schema(type="STRING", description="Search keyword"),
+                "max_results": types.Schema(type="INTEGER", description="Max results (default 10)."),
+            },
+            required=["query"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="read_doc",
+        description="Read a Google Doc as plain text by document ID (admin only).",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "document_id": types.Schema(type="STRING", description="The document ID"),
+            },
+            required=["document_id"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="search_docs",
+        description="Search Adarsh's Google Docs by keyword (admin only).",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "query": types.Schema(type="STRING", description="Search keyword"),
+                "max_results": types.Schema(type="INTEGER", description="Max results (default 10)."),
+            },
+            required=["query"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="read_gmail",
+        description="Fetch recent or query-matched emails from Adarsh's Gmail inbox (admin only).",
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "max_results": types.Schema(type="INTEGER", description="Max emails (default 10)."),
+                "query": types.Schema(type="STRING", description="Optional search query (e.g. 'from:sender name@domain')"),
+            },
+        ),
+    ),
 ]
-
-# Handler map
 _HANDLER_MAP: dict[str, ToolHandler] = {
     "portfolio_search": handle_portfolio_search,
     "collect_lead_info": handle_collect_lead_info,
@@ -776,6 +1097,15 @@ _HANDLER_MAP: dict[str, ToolHandler] = {
     "search_email": handle_search_email,
     "auto_reply": handle_auto_reply,
     "send_admin_email": handle_send_admin_email,
+    # Google Workspace via Composio (admin only)
+    "list_tasks": handle_list_tasks,
+    "add_task": handle_add_task,
+    "complete_task": handle_complete_task,
+    "read_sheets": handle_read_sheets,
+    "search_sheets": handle_search_sheets,
+    "read_doc": handle_read_doc,
+    "search_docs": handle_search_docs,
+    "read_gmail": handle_read_gmail,
 }
 
 # Admin-only handler names — rejected if called in PUBLIC mode
@@ -791,6 +1121,15 @@ _ADMIN_ONLY_TOOLS = {
     "search_email",
     "auto_reply",
     "send_admin_email",
+    # Google Workspace (Composio) — admin only
+    "list_tasks",
+    "add_task",
+    "complete_task",
+    "read_sheets",
+    "search_sheets",
+    "read_doc",
+    "search_docs",
+    "read_gmail",
 }
 
 

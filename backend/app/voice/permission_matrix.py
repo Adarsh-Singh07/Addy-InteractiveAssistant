@@ -41,6 +41,14 @@ _ALLOWED_TOOLS = {
         "search_email",
         "auto_reply",
         "send_admin_email",
+        "list_tasks",
+        "add_task",
+        "complete_task",
+        "read_sheets",
+        "search_sheets",
+        "read_doc",
+        "search_docs",
+        "read_gmail",
     ],
 }
 
