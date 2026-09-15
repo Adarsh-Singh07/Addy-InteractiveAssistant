@@ -379,6 +379,19 @@ class VoiceSession:
             except Exception:
                 pass
 
+        # Persist transcript to DB (Addy + Nova sessions only; Atlas uses separate path)
+        try:
+            from app.memory_store import start_conversation, append_message, get_conversation
+            character = getattr(self, "_character", "addy")
+            access_mode = getattr(self, "_access_mode", "PUBLIC")
+            start_conversation(self.session_id, character, access_mode)
+            for msg in self._context.get_messages():
+                role = "user" if msg.role == "user" else "assistant"
+                content = msg.content if isinstance(msg.content, str) else str(msg.content)
+                append_message(self.session_id, character, role, content[:500])
+        except Exception as exc:
+            log.warning("Conversation persistence failed", session_id=self.session_id, error=str(exc))
+
         metrics.session_closed()
         log.info(
             "Voice session ended",

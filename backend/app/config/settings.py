@@ -31,7 +31,9 @@ class Settings(BaseSettings):
         default=..., description="JWT signing key — change before deploying"
     )
     admin_username: str = "admin"
-    admin_password: SecretStr = Field(default=...)
+    # Dev-only fallback; the live source of truth is the shared
+    # portfolio admin_credentials.json (PBKDF2-hashed). Empty = no fallback.
+    admin_password: SecretStr = Field(default=SecretStr(""))
     access_token_expire_minutes: int = 60 * 24  # 24 hours
 
     # ── Identity ──────────────────────────────────────────────────────────

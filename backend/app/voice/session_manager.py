@@ -156,8 +156,28 @@ class LiveSessionManager:
                     timezone=self._settings.user_timezone,
                     access_context="admin" if self._access_mode == AccessMode.ADMIN else "public",
                 )
+
+                # Inject permanent "remember" facts into the system prompt so every
+                # persona has the same shared persistent knowledge at session start.
+                try:
+                    from app.memory_store import all_facts
+                    facts = all_facts()
+                    if facts:
+                        fact_lines = "\n".join(
+                            f"- {f['fact']}" + (f"  [tags: {f['tags']}]" if f.get("tags") else "")
+                            for f in facts[:30]
+                        )
+                        system_instruction += (
+                            f"\n\nPERMANENT FACTS (stored via the remember tool)\n"
+                            f"These facts were explicitly saved by Adarsh and are always in context:\n"
+                            f"{fact_lines}\n"
+                            f"Use them when relevant; use the recall tool to search by tag if unsure."
+                        )
+                except Exception as exc:
+                    log.debug("Failed to inject permanent facts into system prompt", error=str(exc))
                 from app.voice.tool_registry import get_live_tools
-                tools = get_live_tools(self._access_mode)
+                char_id = getattr(self._character, "character_id", None)
+                tools = get_live_tools(self._access_mode, character=char_id)
                 config = self._provider.build_connect_config(
                     model=self._model,
                     system_instruction=system_instruction,
@@ -498,10 +518,11 @@ class LiveSessionManager:
         if self._gemini_session is None or generation != self._session_generation:
             return
         from app.voice.tool_registry import execute_tool
+        char_id = getattr(self._character, "character_id", None)
         for call in tool_call.function_calls:
             try:
                 log.info("Executing Live Tool", name=call.name, args=call.args)
-                result = await execute_tool(call.name, call.args, mode=self._access_mode)
+                result = await execute_tool(call.name, call.args, mode=self._access_mode, character=char_id)
                 
                 # Check for agent handoff
                 if result.get("action") == "TRANSFER" and result.get("target"):
@@ -639,6 +660,18 @@ class LiveSessionManager:
         ]:
             if task and not task.done():
                 task.cancel()
+
+        # Persist the Gemini Live transcript to DB (both user + model turns)
+        try:
+            from app.memory_store import start_conversation, append_message
+            char_id = getattr(self._character, "character_id", str(self._character))
+            mode_str = getattr(self._access_mode, "value", str(self._access_mode))
+            start_conversation(self.session_id, char_id, mode_str)
+            for txt in self._recent_transcript[-20:]:
+                append_message(self.session_id, char_id, "user", txt[:500])
+            log.info("Gemini Live transcript persisted", session_id=self.session_id, lines=len(self._recent_transcript))
+        except Exception as exc:
+            log.warning("Transcript persistence failed (Live)", session_id=self.session_id, error=str(exc))
 
         metrics.session_closed()
         log.info("Session stopped", session_id=self.session_id)

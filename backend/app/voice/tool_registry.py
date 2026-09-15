@@ -9,6 +9,7 @@ Security model:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import subprocess
 from typing import Any, Callable, Dict, List
@@ -341,6 +342,57 @@ async def handle_hermes_run_terminal(command: str, confirm: bool = False) -> dic
     return _run_hermes_cli(
         f"Use your terminal tool to run this exact command and report the exit code and output: "
         f"{command!r}. Do not modify the command."
+    )
+
+
+# ── Memory & Conversation tools (remember / recall / status) ────────────────
+
+async def handle_remember(fact: str, tags: str = "") -> dict[str, Any]:
+    """
+    Permanently store a fact the admin explicitly asked to remember.
+    Available to Addy, Nova, and Atlas (admin-gated).
+    """
+    from app.memory_store import handle_remember as _hr
+    return await asyncio.get_event_loop().run_in_executor(
+        None, lambda: _hr(fact, tags)
+    )
+
+
+async def handle_recall(query: str, limit: int = 5) -> dict[str, Any]:
+    """
+    Recall stored facts, optionally filtered by tag/keyword.
+    Any persona can call this to retrieve previously saved information.
+    """
+    from app.memory_store import handle_recall as _hr
+    return await asyncio.get_event_loop().run_in_executor(
+        None, lambda: _hr(query, limit)
+    )
+
+
+async def handle_conversation_status(session_id: str = "") -> dict[str, Any]:
+    """
+    Read back a stored conversation transcript/summary for a session ID.
+    If no session_id given, returns the 5 most recent conversations.
+    """
+    from app.memory_store import handle_conversation_status as _hcs, list_recent_conversations
+    if not session_id:
+        recent = list_recent_conversations(limit=5)
+        return {
+            "success": True,
+            "conversations": [
+                {
+                    "session_id": c.get("session_id"),
+                    "character": c.get("character"),
+                    "access_mode": c.get("access_mode"),
+                    "summary": c.get("summary"),
+                    "email_sent_at": c.get("email_sent_at"),
+                    "created_at": c.get("created_at"),
+                }
+                for c in recent
+            ],
+        }
+    return await asyncio.get_event_loop().run_in_executor(
+        None, lambda: _hcs(session_id)
     )
 
 
@@ -1270,6 +1322,69 @@ _ADMIN_DECLARATIONS = _PUBLIC_DECLARATIONS + [
             },
         ),
     ),
+    types.FunctionDeclaration(
+        name="remember",
+        description=(
+            "Permanently store a fact the user explicitly asked to remember. "
+            "Available to Addy, Nova, and Atlas (admin-gated). The fact is saved "
+            "to the shared memory store and will be available to all personas in "
+            "future sessions. Use when the user says 'remember this', 'keep in "
+            "mind', 'save this for later', or similar."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "fact": types.Schema(
+                    type="STRING",
+                    description="The exact fact to remember, verbatim or lightly summarized.",
+                ),
+                "tags": types.Schema(
+                    type="STRING",
+                    description="Optional comma-separated tags for later retrieval (e.g. 'work,project-x').",
+                ),
+            },
+            required=["fact"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="recall",
+        description=(
+            "Retrieve previously stored facts. Use when the user asks about something "
+            "they told you to remember, or when you need context that was saved in a "
+            "prior session. Call with a keyword/tag to filter, or empty query for "
+            "the most recent facts."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "query": types.Schema(
+                    type="STRING",
+                    description="Keyword or tag to search for. Leave empty to get the most recent facts.",
+                ),
+                "limit": types.Schema(
+                    type="INTEGER",
+                    description="Max facts to return (default 5).",
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="conversation_status",
+        description=(
+            "Check the stored conversation log for a session. Returns the transcript, "
+            "LLM summary, and whether the summary email was sent to Adarsh. "
+            "Call without session_id to see the 5 most recent logged conversations."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "session_id": types.Schema(
+                    type="STRING",
+                    description="The session ID to look up. Omit for the 5 most recent.",
+                ),
+            },
+        ),
+    ),
 ]
 _HANDLER_MAP: dict[str, ToolHandler] = {
     "portfolio_search": handle_portfolio_search,
@@ -1286,6 +1401,9 @@ _HANDLER_MAP: dict[str, ToolHandler] = {
     "hermes_cron_run": handle_hermes_cron_run,
     "hermes_skill_list": handle_hermes_skill_list,
     "hermes_run_terminal": handle_hermes_run_terminal,
+    "remember": handle_remember,
+    "recall": handle_recall,
+    "conversation_status": handle_conversation_status,
     "read_calendar_availability": handle_read_calendar_availability,
     "read_inbox": handle_read_inbox,
     "read_email": handle_read_email,
@@ -1316,6 +1434,9 @@ _ADMIN_ONLY_TOOLS = {
     "hermes_cron_run",
     "hermes_skill_list",
     "hermes_run_terminal",
+    "remember",
+    "recall",
+    "conversation_status",
     "read_calendar_availability",
     "read_inbox",
     "read_email",
@@ -1333,16 +1454,38 @@ _ADMIN_ONLY_TOOLS = {
 }
 
 
-def get_live_tools(mode: AccessMode) -> list[types.Tool]:
-    """Retrieve Tool list with appropriate function declarations for the AccessMode."""
-    declarations = _ADMIN_DECLARATIONS if mode == AccessMode.ADMIN else _PUBLIC_DECLARATIONS
-    return [types.Tool(function_declarations=declarations)]
+def get_live_tools(mode: AccessMode, character: str | None = None) -> list[types.Tool]:
+    """
+    Retrieve the Tool list with function declarations scoped to the given
+    AccessMode AND (for ADMIN) the active character/persona.
+
+    • PUBLIC  → public declarations only.
+    • ADMIN + character=None → full admin union (legacy behaviour).
+    • ADMIN + character → only that persona's scoped tools, so the LLM is
+      never shown tools the active persona may not use (e.g. hermes_* is
+      only ever visible to Atlas).
+    """
+    if mode != AccessMode.ADMIN:
+        declarations = _PUBLIC_DECLARATIONS
+        return [types.Tool(function_declarations=declarations)]
+
+    if not character:
+        declarations = _ADMIN_DECLARATIONS
+        return [types.Tool(function_declarations=declarations)]
+
+    from app.voice.permission_matrix import get_allowed_tools
+    allowed = get_allowed_tools(mode, character)
+    # Index every admin declaration by its function name
+    by_name = {decl.name: decl for decl in _ADMIN_DECLARATIONS}
+    scoped = [by_name[n] for n in allowed if n in by_name]
+    return [types.Tool(function_declarations=scoped)]
 
 
 async def execute_tool(
     name: str,
     arguments: dict[str, Any],
     mode: AccessMode = AccessMode.PUBLIC,
+    character: str | None = None,
 ) -> dict[str, Any]:
     """Execute tool handler by function name, enforcing access control."""
     # Hard enforcement: admin-only tools cannot be called in PUBLIC sessions
@@ -1352,6 +1495,24 @@ async def execute_tool(
             "success": False,
             "error": f"Tool '{name}' is restricted to authenticated administrators.",
         }
+
+    # Per-persona enforcement (ADMIN only): a persona may only call tools
+    # within its own scope. Atlas is the broadest; Addy/Nova are scoped.
+    if mode == AccessMode.ADMIN and character:
+        from app.voice.permission_matrix import is_tool_allowed_for_character
+        if not is_tool_allowed_for_character(character, name):
+            log.warning(
+                "Persona attempted to call a tool outside its scope",
+                character=character, tool=name,
+            )
+            return {
+                "success": False,
+                "error": (
+                    f"Tool '{name}' is not available to {character}. "
+                    "That capability belongs to a different assistant — "
+                    "ask Adarsh to switch to the right persona."
+                ),
+            }
 
     handler = _HANDLER_MAP.get(name)
     if not handler:
