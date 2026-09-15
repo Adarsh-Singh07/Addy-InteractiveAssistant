@@ -92,7 +92,8 @@ const btnModel25    = document.getElementById('btn-model-25');
 const adminToggleBtn     = document.getElementById('admin-toggle-btn');
 const adminLoginModal    = document.getElementById('admin-login-modal');
 const adminModalClose    = document.getElementById('admin-modal-close');
-const adminPasscodeInput = document.getElementById('admin-passcode-input');
+const adminUsernameInput = document.getElementById('admin-username-input');
+const adminPasswordInput = document.getElementById('admin-password-input');
 const adminSubmitBtn     = document.getElementById('admin-submit-btn');
 const adminLoginError    = document.getElementById('admin-login-error');
 
@@ -674,7 +675,7 @@ function setupEventListeners() {
     if (!isAdminAuthenticated) {
       // Show admin auth modal first
       adminLoginModal.classList.remove('hidden');
-      adminPasscodeInput.focus();
+      adminUsernameInput.focus();
     } else {
       requestCharacterShift('atlas');
     }
@@ -686,21 +687,22 @@ function setupEventListeners() {
       logoutAdmin();
     } else {
       adminLoginModal.classList.remove('hidden');
-      adminPasscodeInput.focus();
+      adminUsernameInput.focus();
     }
   });
 
   adminModalClose.addEventListener('click', () => {
     adminLoginModal.classList.add('hidden');
     adminLoginError.classList.add('hidden');
-    adminPasscodeInput.value = '';
+    adminUsernameInput.value = '';
+    adminPasswordInput.value = '';
   });
 
   adminSubmitBtn.addEventListener('click', () => {
     performAdminLogin();
   });
 
-  adminPasscodeInput.addEventListener('keypress', (e) => {
+  adminPasswordInput.addEventListener('keypress', (e) => {
     if (e.key === 'Enter') {
       performAdminLogin();
     }
@@ -910,9 +912,10 @@ async function checkAdminStatus() {
 }
 
 async function performAdminLogin() {
-  const passcode = adminPasscodeInput.value.trim();
-  if (!passcode) {
-    adminLoginError.textContent = 'Please enter a passcode';
+  const username = adminUsernameInput.value.trim();
+  const password = adminPasswordInput.value;
+  if (!username || !password) {
+    adminLoginError.textContent = 'Please enter both username and password';
     adminLoginError.classList.remove('hidden');
     return;
   }
@@ -921,7 +924,7 @@ async function performAdminLogin() {
     const resp = await fetch(`${API_BASE}/api/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ passcode }),
+      body: JSON.stringify({ username, password }),
       credentials: 'include'
     });
 
@@ -937,10 +940,13 @@ async function performAdminLogin() {
         const atlasBtn = document.getElementById('btn-char-atlas');
         if (atlasBtn) atlasBtn.removeAttribute('hidden');
 
-        // Hide modal and clear input
+        // Hide modal and clear inputs
         adminLoginModal.classList.add('hidden');
+        adminUsernameInput.value = '';
+        adminPasswordInput.value = '';
         adminLoginError.classList.add('hidden');
-        adminPasscodeInput.value = '';
+        adminUsernameInput.value = '';
+        adminPasswordInput.value = '';
 
         // Preselect Atlas so the reconnecting WebSocket requests it directly.
         // The session cookie is now stored (credentials: 'include'), so the

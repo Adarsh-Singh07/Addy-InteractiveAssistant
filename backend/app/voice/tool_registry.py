@@ -266,6 +266,84 @@ async def handle_hermes_git_update(project: str, confirm: bool = False) -> dict[
     return _run_hermes_cli(f"Git pull updates and resolve conflicts for {project}.")
 
 
+# ── Hermes voice tools — "give Hermes a voice" ───────────────────────────────
+# Atlas can now drive full Hermes capabilities by speaking to Addy/Atlas.
+# All are admin-only; destructive ones require verbal confirmation.
+
+async def handle_hermes_ask(query: str) -> dict[str, Any]:
+    """
+    Ask Hermes a question or delegate a task to it (admin only).
+
+    This is the general-purpose bridge — Hermes answers using all its own
+    tools (web, terminal, memory, etc.). Safe for read/analysis; for
+    anything that changes the system, use the specific tools below.
+    """
+    return _run_hermes_cli(query)
+
+
+async def handle_hermes_memory_search(query: str, limit: int = 5) -> dict[str, Any]:
+    """Search Hermes's persistent memory across past sessions (admin only, read-only)."""
+    return _run_hermes_cli(
+        f"Search your memory for: {query!r}. Show the top {limit} most relevant notes. "
+        "Do not modify any files — read-only search only."
+    )
+
+
+async def handle_hermes_cron_list() -> dict[str, Any]:
+    """List all scheduled Hermes cron jobs and their status (admin only, read-only)."""
+    return _run_hermes_cli(
+        "List all my cron jobs. For each, give the job_id, name, schedule, "
+        "enabled status, and the last delivery target. Do not modify any job."
+    )
+
+
+async def handle_hermes_cron_run(job_id: str, confirm: bool = False) -> dict[str, Any]:
+    """
+    Trigger a Hermes cron job to run now (admin only, requires verbal confirmation).
+    """
+    if not confirm:
+        return {
+            "success": False,
+            "status": "CONFIRMATION_REQUIRED",
+            "message": (
+                f"Running cron job '{job_id}' now will execute its task immediately. "
+                "Please ask Adarsh to confirm before proceeding."
+            ),
+        }
+    return _run_hermes_cli(
+        f"Run the cron job with job_id '{job_id}' immediately. "
+        "Report back the result once it completes."
+    )
+
+
+async def handle_hermes_skill_list(category: str | None = None) -> dict[str, Any]:
+    """List Hermes skills, optionally filtered by category (admin only, read-only)."""
+    prompt = "List all available skills (name + one-line description)."
+    if category:
+        prompt += f" Filter to category: {category}."
+    return _run_hermes_cli(prompt)
+
+
+async def handle_hermes_run_terminal(command: str, confirm: bool = False) -> dict[str, Any]:
+    """
+    Run a shell command on the VPS via Hermes's terminal tool (admin only, requires confirmation).
+    Use for ad-hoc sysadmin tasks Hermes can't otherwise expose.
+    """
+    if not confirm:
+        return {
+            "success": False,
+            "status": "CONFIRMATION_REQUIRED",
+            "message": (
+                f"Running shell command '{command}' may modify the system. "
+                "Please ask Adarsh to confirm before proceeding."
+            ),
+        }
+    return _run_hermes_cli(
+        f"Use your terminal tool to run this exact command and report the exit code and output: "
+        f"{command!r}. Do not modify the command."
+    )
+
+
 async def handle_read_calendar_availability(
     days: int = 14,
     free_slot_duration_min: int = 30,
@@ -856,6 +934,117 @@ _ADMIN_DECLARATIONS = _PUBLIC_DECLARATIONS + [
         ),
     ),
     types.FunctionDeclaration(
+        name="hermes_ask",
+        description=(
+            "Ask Hermes a question or delegate a task to it. Hermes answers "
+            "using all of its own tools (web, terminal, memory, etc.). "
+            "Use for analysis, research, or read-only tasks. For system "
+            "modifications, prefer the specific hermes_* tools below."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "query": types.Schema(
+                    type="STRING",
+                    description=(
+                        "Natural-language task or question to hand to Hermes. "
+                        "Be specific about what you want back."
+                    ),
+                ),
+            },
+            required=["query"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="hermes_memory_search",
+        description=(
+            "Search Hermes's persistent memory from past sessions. "
+            "Read-only — returns relevant notes without modifying anything."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "query": types.Schema(
+                    type="STRING",
+                    description="Keywords or phrases to search memory for.",
+                ),
+                "limit": types.Schema(
+                    type="INTEGER",
+                    description="Max notes to return (default 5).",
+                ),
+            },
+            required=["query"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="hermes_cron_list",
+        description=(
+            "List all scheduled Hermes cron jobs with their id, name, "
+            "schedule, enabled status, and last delivery target. Read-only."
+        ),
+        parameters=types.Schema(type="OBJECT", properties={}),
+    ),
+    types.FunctionDeclaration(
+        name="hermes_cron_run",
+        description=(
+            "Trigger a Hermes cron job to run immediately. "
+            "Requires Adarsh's verbal confirmation before executing."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "job_id": types.Schema(
+                    type="STRING",
+                    description="The job_id from hermes_cron_list.",
+                ),
+                "confirm": types.Schema(
+                    type="BOOLEAN",
+                    description="Set to true ONLY after Adarsh has verbally confirmed the run.",
+                ),
+            },
+            required=["job_id"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="hermes_skill_list",
+        description=(
+            "List available Hermes skills, optionally filtered by category. "
+            "Read-only — shows name and one-line description per skill."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "category": types.Schema(
+                    type="STRING",
+                    description="Optional category filter (e.g. 'mlops', 'github').",
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="hermes_run_terminal",
+        description=(
+            "Run an exact shell command on the VPS via Hermes's terminal tool. "
+            "Requires Adarsh's verbal confirmation before executing. "
+            "Use for ad-hoc sysadmin tasks; for routine operations prefer "
+            "the specific hermes_* tools."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "command": types.Schema(
+                    type="STRING",
+                    description="The exact shell command to run. Will not be modified.",
+                ),
+                "confirm": types.Schema(
+                    type="BOOLEAN",
+                    description="Set to true ONLY after Adarsh has verbally confirmed execution.",
+                ),
+            },
+            required=["command"],
+        ),
+    ),
+    types.FunctionDeclaration(
         name="read_calendar_availability",
         description="Read Adarsh's calendar availability for scheduling.",
         parameters=types.Schema(type="OBJECT", properties={}),
@@ -1091,6 +1280,12 @@ _HANDLER_MAP: dict[str, ToolHandler] = {
     "hermes_deploy_project": handle_hermes_deploy_project,
     "hermes_restart_service": handle_hermes_restart_service,
     "hermes_git_update": handle_hermes_git_update,
+    "hermes_ask": handle_hermes_ask,
+    "hermes_memory_search": handle_hermes_memory_search,
+    "hermes_cron_list": handle_hermes_cron_list,
+    "hermes_cron_run": handle_hermes_cron_run,
+    "hermes_skill_list": handle_hermes_skill_list,
+    "hermes_run_terminal": handle_hermes_run_terminal,
     "read_calendar_availability": handle_read_calendar_availability,
     "read_inbox": handle_read_inbox,
     "read_email": handle_read_email,
@@ -1115,13 +1310,18 @@ _ADMIN_ONLY_TOOLS = {
     "hermes_deploy_project",
     "hermes_restart_service",
     "hermes_git_update",
+    "hermes_ask",
+    "hermes_memory_search",
+    "hermes_cron_list",
+    "hermes_cron_run",
+    "hermes_skill_list",
+    "hermes_run_terminal",
     "read_calendar_availability",
     "read_inbox",
     "read_email",
     "search_email",
     "auto_reply",
     "send_admin_email",
-    # Google Workspace (Composio) — admin only
     "list_tasks",
     "add_task",
     "complete_task",
