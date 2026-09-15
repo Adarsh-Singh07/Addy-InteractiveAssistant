@@ -338,10 +338,13 @@ class LarkMailClient:
                 s.login(self.email_addr, self.password)
                 recipients = [to] + (cc or [])
                 s.sendmail(self.email_addr, recipients, msg.as_string())
-            log.info("Email sent", to=to, subject=subject)
+            # Positional-only log message — safe to call from background threads
+            # where structlog's contextvar-based trace-id processor is not
+            # reliably set up (would otherwise raise TypeError).
+            log.info("Email sent to %s (%s)", to, subject)
             return SentReceipt(success=True, message_id=msg["Message-ID"])
         except Exception as exc:
-            log.error("SMTP send failed", to=to, error=str(exc))
+            log.error("SMTP send failed to %s: %s", to, str(exc))
             return SentReceipt(success=False, error=str(exc))
 
     # ── Health ─────────────────────────────────────────────────────────────

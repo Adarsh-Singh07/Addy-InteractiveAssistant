@@ -59,7 +59,11 @@ def _now_iso() -> str:
 
 
 def _pending_public_sessions(limit: int = 20) -> list[dict[str, Any]]:
-    """Return public Addy/Nova sessions that have not yet been emailed."""
+    """Return public Addy/Nova sessions that have not yet been emailed.
+
+    Sessions with an empty/missing transcript are excluded — there is nothing
+    meaningful to report to Adarsh, and they should not trigger an email.
+    """
     conn = _connect()
     try:
         rows = conn.execute(
@@ -68,6 +72,7 @@ def _pending_public_sessions(limit: int = 20) -> list[dict[str, Any]]:
             WHERE access_mode = 'PUBLIC'
               AND character IN ('addy', 'nova')
               AND email_sent_at IS NULL
+              AND COALESCE(trim(transcript), '') <> ''
             ORDER BY updated_at DESC
             LIMIT ?
             """,
@@ -86,6 +91,30 @@ def _mark_sent(session_id: str, character: str) -> None:
             (_now_iso(), session_id, character),
         )
         conn.commit()
+    finally:
+        conn.close()
+
+
+def _mark_skipped_no_transcript(limit: int = 20) -> int:
+    """
+    Mark PUBLIC addy/nova sessions with no transcript as 'email sent' so they
+    are never re-scanned. Returns the count of rows updated.
+    """
+    conn = _connect()
+    try:
+        cur = conn.execute(
+            """
+            UPDATE conversations
+            SET email_sent_at = ?
+            WHERE access_mode = 'PUBLIC'
+              AND character IN ('addy', 'nova')
+              AND email_sent_at IS NULL
+              AND COALESCE(trim(transcript), '') = ''
+            """,
+            (_now_iso(),),
+        )
+        conn.commit()
+        return cur.rowcount
     finally:
         conn.close()
 
@@ -142,6 +171,11 @@ def process_pending_sessions(max_sessions: int = 5) -> dict[str, Any]:
         log.warning("Mail not available — skipping session mailer run")
         return {"processed": 0, "sent": 0, "failed": 0, "skipped": 0,
                 "details": [{"reason": "mail_not_configured"}]}
+
+    # Quietly mark empty-transcript sessions as handled so they never
+    # become pending again (prevents the same session being re-scanned
+    # on every loop iteration).
+    _mark_skipped_no_transcript()
 
     pending = _pending_public_sessions(limit=max_sessions)
     if not pending:
