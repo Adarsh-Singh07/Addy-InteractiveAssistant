@@ -86,6 +86,18 @@ class Settings(BaseSettings):
     # When True, use MockHermesClient (until real URL provided)
     hermes_mock: bool = True
 
+    # ── Lark Mail (IMAP/SMTP — no REST API dependency) ───────────────────
+    # The Lark "authorization code" from Mail Settings → "authorization code"
+    # is used directly as the password. No app-level API keys / OAuth needed.
+    mail_enabled: bool = False
+    mail_imap_username: str = ""          # e.g. adarsh@adarshsingh.in
+    mail_app_password: SecretStr | None = None   # the Lark authorization code
+    mail_imap_host: str = "imap.larksuite.com"
+    mail_imap_port: int = 993
+    mail_smtp_host: str = "smtp.larksuite.com"
+    mail_smtp_port: int = 465
+    mail_display_name: str = "Adarsh Singh"
+
     # ── Logging ───────────────────────────────────────────────────────────
     log_level: str = "INFO"
     log_format: Literal["json", "pretty"] = "pretty"
@@ -97,7 +109,7 @@ class Settings(BaseSettings):
         "https://addy.adarshsingh.in",
     ]
 
-    @field_validator("gemini_api_key", "groq_api_key", "deepgram_api_key", mode="before")
+    @field_validator("gemini_api_key", "groq_api_key", "deepgram_api_key", "mail_app_password", mode="before")
     @classmethod
     def empty_str_to_none(cls, v: object) -> object:
         if isinstance(v, str) and v.strip() == "":

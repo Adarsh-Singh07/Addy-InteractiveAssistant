@@ -36,6 +36,9 @@ _ALLOWED_TOOLS = {
         "hermes_restart_service",
         "hermes_git_update",
         "read_calendar_availability",
+        "read_inbox",
+        "read_email",
+        "search_email",
         "send_admin_email",
     ],
 }

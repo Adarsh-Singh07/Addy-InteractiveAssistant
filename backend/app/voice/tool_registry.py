@@ -275,14 +275,129 @@ async def handle_read_calendar_availability() -> dict[str, Any]:
     }
 
 
-async def handle_send_admin_email(to: str, subject: str, body: str) -> dict[str, Any]:
-    """Send administrative email (Admin only)."""
-    # Placeholder — real Zoho integration pending
-    log.info("Admin email requested", to=to, subject=subject)
+def _mail_unavailable() -> dict[str, Any]:
+    """Consistent error shape when mail is not configured/enabled."""
     return {
         "success": False,
-        "error": "Email integration is not yet configured. This feature is coming soon.",
+        "error": "mail_not_configured",
+        "message": (
+            "Email integration is not configured yet. Adarsh's inbox is not "
+            "connected — set the MAIL_ENABLED / MAIL_APP_PASSWORD values and "
+            "restart the service to enable it."
+        ),
     }
+
+
+async def handle_read_inbox(limit: int = 10, unread_only: bool = False) -> dict[str, Any]:
+    """Read the most recent inbox emails via IMAP (admin only)."""
+    from app.integrations.mail import get_mail_client, mail_available
+    if not mail_available():
+        return _mail_unavailable()
+    try:
+        envelopes = get_mail_client().fetch_inbox(limit=limit, unread_only=unread_only)
+        return {
+            "success": True,
+            "count": len(envelopes),
+            "unread_only": unread_only,
+            "emails": [
+                {
+                    "seq_id": e.seq_id,
+                    "date": e.date.isoformat(),
+                    "subject": e.subject,
+                    "from": e.from_addr,
+                    "to": e.to_addrs,
+                    "has_attachment": e.has_attachment,
+                    "preview": e.preview,
+                }
+                for e in envelopes
+            ],
+        }
+    except Exception as exc:
+        log.error("read_inbox failed", error=str(exc))
+        return {"success": False, "error": str(exc)}
+
+
+async def handle_read_email(seq_id: int) -> dict[str, Any]:
+    """Read the full content of one inbox message by sequence id (admin only)."""
+    from app.integrations.mail import get_mail_client, mail_available
+    if not mail_available():
+        return _mail_unavailable()
+    try:
+        result = get_mail_client().read_message(seq_id=int(seq_id))
+        if result.get("success"):
+            return {
+                "success": True,
+                "subject": result.get("subject"),
+                "from": result.get("from"),
+                "to": result.get("to"),
+                "date": result.get("date"),
+                "body": result.get("body", ""),
+                "attachments": result.get("attachments", []),
+            }
+        return {"success": False, "error": result.get("error", "unknown error")}
+    except Exception as exc:
+        log.error("read_email failed", seq_id=seq_id, error=str(exc))
+        return {"success": False, "error": str(exc)}
+
+
+async def handle_search_email(query: str, limit: int = 5) -> dict[str, Any]:
+    """Keyword search across recent inbox subject/sender/body (admin only)."""
+    from app.integrations.mail import get_mail_client, mail_available
+    if not mail_available():
+        return _mail_unavailable()
+    try:
+        matched = get_mail_client().search_messages(query=query, limit=limit)
+        return {
+            "success": True,
+            "count": len(matched),
+            "query": query,
+            "emails": [
+                {
+                    "seq_id": e.seq_id,
+                    "date": e.date.isoformat(),
+                    "subject": e.subject,
+                    "from": e.from_addr,
+                    "preview": e.preview,
+                }
+                for e in matched
+            ],
+        }
+    except Exception as exc:
+        log.error("search_email failed", query=query, error=str(exc))
+        return {"success": False, "error": str(exc)}
+
+
+async def handle_send_admin_email(
+    to: str,
+    subject: str,
+    body: str,
+    cc: list[str] | None = None,
+    html_body: str | None = None,
+    in_reply_to: str | None = None,
+) -> dict[str, Any]:
+    """Send an email (or reply) via SMTP. Pure stdlib — no REST API calls."""
+    from app.integrations.mail import get_mail_client, mail_available
+    if not mail_available():
+        return _mail_unavailable()
+    try:
+        receipt = get_mail_client().send_email(
+            to=to,
+            subject=subject,
+            body=body,
+            cc=cc,
+            html_body=html_body,
+            in_reply_to=in_reply_to,
+        )
+        if receipt.success:
+            return {
+                "success": True,
+                "message_id": receipt.message_id,
+                "message": f"Email sent to {to} successfully.",
+            }
+        return {"success": False, "error": receipt.error or "Send failed"}
+    except Exception as exc:
+        log.error("send_admin_email failed", to=to, error=str(exc))
+        return {"success": False, "error": str(exc)}
 
 
 # ── Function Declarations ─────────────────────────────────────────────────────
@@ -425,14 +540,96 @@ _ADMIN_DECLARATIONS = _PUBLIC_DECLARATIONS + [
         parameters=types.Schema(type="OBJECT", properties={}),
     ),
     types.FunctionDeclaration(
+        name="read_inbox",
+        description=(
+            "Read the most recent emails in Adarsh's inbox. Returns a list of "
+            "email summaries (subject, sender, date, preview). Read-only. "
+            "Call this before replying so the right email is in context."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "limit": types.Schema(
+                    type="INTEGER",
+                    description="How many recent emails to fetch (default 10, max 50).",
+                ),
+                "unread_only": types.Schema(
+                    type="BOOLEAN",
+                    description="Only fetch unread emails (default false).",
+                ),
+            },
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="read_email",
+        description=(
+            "Read the full content of a specific email by its sequence ID "
+            "(the seq_id returned by read_inbox). Read-only."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "seq_id": types.Schema(
+                    type="INTEGER",
+                    description="The IMAP sequence number of the email (from read_inbox).",
+                ),
+            },
+            required=["seq_id"],
+        ),
+    ),
+    types.FunctionDeclaration(
+        name="search_email",
+        description=(
+            "Search recent inbox emails by keyword. Matches subject, sender, "
+            "and body preview. Returns a short list of matching emails."
+        ),
+        parameters=types.Schema(
+            type="OBJECT",
+            properties={
+                "query": types.Schema(
+                    type="STRING",
+                    description="The keyword or phrase to search for.",
+                ),
+                "limit": types.Schema(
+                    type="INTEGER",
+                    description="Max results to return (default 5).",
+                ),
+            },
+            required=["query"],
+        ),
+    ),
+    types.FunctionDeclaration(
         name="send_admin_email",
-        description="Send an administrative email to a recipient.",
+        description=(
+            "Send an email (or a reply) via SMTP. Use after calling read_inbox "
+            "to reply to an existing thread. For replies, pass the In-Reply-To "
+            "header from the original email's read_email result."
+        ),
         parameters=types.Schema(
             type="OBJECT",
             properties={
                 "to": types.Schema(type="STRING", description="Recipient email address"),
-                "subject": types.Schema(type="STRING", description="Email subject"),
-                "body": types.Schema(type="STRING", description="Email body content"),
+                "subject": types.Schema(
+                    type="STRING",
+                    description="Email subject. For replies, keep the original subject or prepend 'Re:'.",
+                ),
+                "body": types.Schema(type="STRING", description="Plain-text email body"),
+                "cc": types.Schema(
+                    type="ARRAY",
+                    items={"type": "STRING"},
+                    description="Optional list of CC recipients.",
+                ),
+                "html_body": types.Schema(
+                    type="STRING",
+                    description="Optional HTML version of the email body.",
+                ),
+                "in_reply_to": types.Schema(
+                    type="STRING",
+                    description=(
+                        "Optional Message-ID of the email being replied to "
+                        "(from read_email's in_reply_to field)."
+                    ),
+                ),
             },
             required=["to", "subject", "body"],
         ),
@@ -450,6 +647,9 @@ _HANDLER_MAP: dict[str, ToolHandler] = {
     "hermes_restart_service": handle_hermes_restart_service,
     "hermes_git_update": handle_hermes_git_update,
     "read_calendar_availability": handle_read_calendar_availability,
+    "read_inbox": handle_read_inbox,
+    "read_email": handle_read_email,
+    "search_email": handle_search_email,
     "send_admin_email": handle_send_admin_email,
 }
 
@@ -461,6 +661,9 @@ _ADMIN_ONLY_TOOLS = {
     "hermes_restart_service",
     "hermes_git_update",
     "read_calendar_availability",
+    "read_inbox",
+    "read_email",
+    "search_email",
     "send_admin_email",
 }
 
