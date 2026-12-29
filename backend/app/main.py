@@ -83,7 +83,11 @@ async def lifespan(app: FastAPI):
     mailer_task = asyncio.create_task(_session_mailer_loop())
     log.info("Background session-mailer task started")
 
+    from app.atlas import dispatch_loop
+    atlas_task = asyncio.create_task(dispatch_loop())
     yield
+    atlas_task.cancel()
+    await asyncio.gather(atlas_task, return_exceptions=True)
 
     # Shut the loop down cleanly on service stop
     mailer_task.cancel()
