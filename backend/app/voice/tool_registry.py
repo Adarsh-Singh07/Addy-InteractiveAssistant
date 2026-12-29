@@ -168,11 +168,17 @@ async def handle_collect_lead_info(name: str, email: str, requirements: str) -> 
     forward to the portfolio backend, which emails Adarsh via Lark Mail
     and sends him a WhatsApp alert.
     """
+    import asyncio
+    import re
+    name, email, requirements = name.strip(), email.strip().lower(), requirements.strip()
+    if (not 0 < len(name) <= 120 or not 0 < len(requirements) <= 2000
+            or len(email) > 254 or not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]+", email)):
+        return {"success": False, "message": "Ask for a short brief and reconfirm the email, spelling it back."}
     saved_locally = False
     try:
-        save_lead(name, email, requirements)
+        await asyncio.to_thread(save_lead, name, email, requirements)
         saved_locally = True
-        log.info("Lead collected successfully", name=name)
+        log.info("Lead collected successfully")
     except Exception as exc:
         log.error("Lead collection tool failed", error=str(exc))
 
@@ -184,7 +190,7 @@ async def handle_collect_lead_info(name: str, email: str, requirements: str) -> 
             "message": (
                 f"Contact request received and sent to Adarsh — he has just been "
                 f"notified by email about {name}'s enquiry. Tell the visitor that "
-                f"Adarsh will personally follow up, typically within 24 hours."
+                f"the enquiry has been received. Do not promise a response time."
             ),
         }
     if saved_locally:
@@ -879,7 +885,7 @@ _PUBLIC_DECLARATIONS = [
             "who wants to get in touch with or hire Adarsh. Calling this saves the "
             "request AND immediately sends an email notification to Adarsh via his "
             "portfolio notification system, plus a WhatsApp alert. "
-            "Only call this AFTER the visitor has confirmed their details."
+            "Read the email back carefully. Explain that contact details and a short brief are saved for follow-up. Only call after the visitor confirms. Never include transcripts, passwords or medical details."
         ),
         parameters=types.Schema(
             type="OBJECT",
