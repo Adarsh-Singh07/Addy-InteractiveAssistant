@@ -521,7 +521,7 @@ class LiveSessionManager:
         char_id = getattr(self._character, "character_id", None)
         for call in tool_call.function_calls:
             try:
-                log.info("Executing Live Tool", name=call.name, args=call.args)
+                log.info("Executing Live Tool", name=call.name)
                 result = await execute_tool(call.name, call.args, mode=self._access_mode, character=char_id)
                 
                 # Check for agent handoff
