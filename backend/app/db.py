@@ -54,6 +54,9 @@ def save_lead(name: str, email: str, requirements: str) -> None:
             "INSERT INTO leads (name, email, requirements, created_at) VALUES (?, ?, ?, ?)",
             (name, email, requirements, created_at),
         )
+        if os.getenv("ATLAS_URL") and os.getenv("ATLAS_TOKEN"):
+            from app.atlas import enqueue
+            enqueue(conn, cursor.lastrowid)
         conn.commit()
     finally:
         conn.close()
